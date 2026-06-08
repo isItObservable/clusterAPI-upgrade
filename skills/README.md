@@ -13,25 +13,121 @@ Reusable, self-contained operational skills for Proxmox-based Cluster API enviro
 | [`cluster-manifest-commit`](./cluster-manifest-commit/SKILL.md) | Commit one cluster's rendered manifests onto a conventional `capi/<cluster>/<change>` branch and open a PR, with a scope guard (only that cluster's directory may be dirty) and an auto-merge policy that keeps control-plane changes under human review. |
 | [`clusterctl-bootstrap`](./clusterctl-bootstrap/SKILL.md) | Bootstrap (or additively extend) a Cluster API management cluster from pinned provider versions, snapshotting the installed providers under `management-cluster/providers/`. Wraps `clusterctl init`'s idempotent, additive model. |
 
+## Prerequisites / tooling
+
+These skills automate a Proxmox + Cluster API workflow; they don't replace the
+underlying tools. Before any of them are useful, have the following installed
+and configured:
+
+| Tool | Needed by | Notes |
+|---|---|---|
+| `clusterctl` | `clusterctl-bootstrap` | Version should match the CAPI/CAPMOX pins in `management-cluster/providers/*.yaml`. |
+| `kubectl` (+ `kustomize`) | `clusterctl-bootstrap`, applying rendered manifests | A reachable kube-context for the bootstrap/management cluster (Kind for the initial pivot, then the Proxmox-hosted mgmt cluster). |
+| Proxmox API access | `proxmox-k8s-template`, `proxmox-ip-scan`, `proxmox-harbor-cache` | An API token (`PROXMOX_URL` + token id/secret). The API build path also needs `qemu-guest-agent` on a source template. |
+| SSH to the Proxmox node **or** an Ansible inventory | `proxmox-k8s-template` (bash / ansible paths) | Only required for those build paths; the API path needs neither. |
+| `arp-scan` | `proxmox-ip-scan` | Needs root or `cap_net_raw`. Plus standard userland (`awk`, `sort`, `seq`). |
+| `git` + push-capable remote | `cluster-manifest-commit` | Branch protection / reviewers govern merges; the skill never pushes to the base branch. |
+| `containerd` with `hosts.d` support on nodes | `proxmox-harbor-cache` | The golden template already ships this; Harbor emits the drop-in to point at. |
+
+All skill scripts read environment variables with sensible defaults — no
+hard-coded node names, paths, or credentials. Secrets are never written by any
+skill.
+
+## End-to-end workflow
+
+How the six skills compose for a real CAPMOX **0.7 → 0.8** cluster-api
+migration. Read left-to-right; each box's output feeds the next.
+
+```
+                         ┌─────────────────────────┐
+                         │   proxmox-k8s-template   │  golden VM template
+                         │  (Ubuntu 24.04 + kube)   │  → source_node / template_id / os_image
+                         └────────────┬────────────┘
+                                      │ (templateID for the renderer)
+ ┌──────────────────────┐            │
+ │  clusterctl-bootstrap │  init / additively upgrade the CAPI **management**
+ │  clusterctl init …    │  cluster to the pinned CAPMOX 0.8 provider
+ │  --infrastructure     │  (one-time per mgmt cluster; idempotent + additive)
+ │     proxmox           │
+ └──────────────────────┘
+                                      │
+        ┌─────────────────────┐       │
+        │   proxmox-ip-scan   │  scan the /24, carve VIP / node-pool /
+        │  arp-scan --localnet │  MetalLB / DHCP ranges
+        └──────────┬──────────┘
+                   │ writes clusters/<name>/values.env (IP keys)
+                   ▼
+        ┌─────────────────────────┐
+        │  cluster-manifest-render │  values.env + *.tmpl.yaml →
+        │  (fails closed on IP     │  cluster.yaml / control-plane.yaml /
+        │   invariants)            │  workers.yaml / metallb.yaml
+        └──────────┬──────────────┘
+                   │ rendered manifests under clusters/<name>/
+                   ▼
+        ┌─────────────────────────┐
+        │  cluster-manifest-commit │  branch capi/<cluster>/<change>, scope-guarded
+        │  (PR + auto-merge policy)│  commit, open PR → applied to the mgmt cluster
+        └─────────────────────────┘
+
+  proxmox-harbor-cache  ──  standalone, set up once.  Lives on its own Proxmox
+                            VM (outside any cluster) so it survives the migration;
+                            every workload cluster's containerd mirrors point at it.
+```
+
+**Order, in prose:**
+
+1. **`proxmox-k8s-template`** — bake the golden image for the target Kubernetes
+   version. Its `source_node` / `template_id` / `os_image` become inputs to the
+   renderer's `values.env`.
+2. **`clusterctl-bootstrap`** — initialize (or additively upgrade) the CAPI
+   management cluster to the pinned CAPMOX 0.8 provider set. `clusterctl init`
+   is idempotent and additive, so the 0.7 → 0.8 bump is a re-init against the
+   updated pins in `management-cluster/providers/`.
+3. **`proxmox-ip-scan`** — discover free IPs on the LAN and carve them into the
+   VIP / node-pool / MetalLB / DHCP keys of `clusters/<name>/values.env`.
+4. **`cluster-manifest-render`** — render the workload cluster's manifest set
+   from `values.env` + templates. It validates the IP partition first and
+   fails closed rather than writing a partial set.
+5. **`cluster-manifest-commit`** — put just that cluster's diff on a
+   `capi/<cluster>/<change>` branch and open a PR (scope-guarded; control-plane
+   changes require review).
+6. **`proxmox-harbor-cache`** — independent of the per-cluster loop. Stand it up
+   once on its own VM; point each cluster's containerd registry mirrors at it so
+   image pulls don't depend on (or break with) any cluster's lifecycle.
+
+Steps 3–5 repeat per workload cluster; steps 1, 2, and 6 are infrastructure you
+set up once and reuse across the fleet.
+
 ## Importing into Claude
 
 These skills follow the Anthropic [Agent Skills](https://docs.claude.com/en/docs/build-with-claude/agent-skills) format — a directory with a `SKILL.md` file that Claude loads into context when the skill's description matches user intent.
 
 ### Claude Code (CLI)
 
-Clone the repo and install one or more skills into your Claude Code config:
+Clone the repo and install the skills into your Claude Code config:
 
 ```bash
-git clone https://github.com/<your-fork>/cluster-api-migration.git
-cp -r cluster-api-migration/skills/proxmox-k8s-template ~/.claude/skills/
-cp -r cluster-api-migration/skills/proxmox-harbor-cache ~/.claude/skills/
+git clone https://github.com/isItObservable/clusterAPI-upgrade.git
+# Install all six skills at once:
+cp -r clusterAPI-upgrade/skills/* ~/.claude/skills/
+```
+
+Or copy just the ones you need:
+
+```bash
+cp -r clusterAPI-upgrade/skills/proxmox-k8s-template   ~/.claude/skills/
+cp -r clusterAPI-upgrade/skills/proxmox-harbor-cache   ~/.claude/skills/
+cp -r clusterAPI-upgrade/skills/proxmox-ip-scan        ~/.claude/skills/
+cp -r clusterAPI-upgrade/skills/cluster-manifest-render ~/.claude/skills/
+cp -r clusterAPI-upgrade/skills/cluster-manifest-commit ~/.claude/skills/
+cp -r clusterAPI-upgrade/skills/clusterctl-bootstrap   ~/.claude/skills/
 ```
 
 Claude Code auto-discovers `~/.claude/skills/*/SKILL.md` on next launch. Confirm with `/skills`.
 
 ### As part of a plugin
 
-Wrap the skills into a plugin marketplace entry:
+Wrap the skills into a plugin marketplace entry — include every skill you want to ship:
 
 ```
 my-plugin/
@@ -39,7 +135,15 @@ my-plugin/
 └── skills/
     ├── proxmox-k8s-template/
     │   └── SKILL.md
-    └── proxmox-harbor-cache/
+    ├── proxmox-harbor-cache/
+    │   └── SKILL.md
+    ├── proxmox-ip-scan/
+    │   └── SKILL.md
+    ├── cluster-manifest-render/
+    │   └── SKILL.md
+    ├── cluster-manifest-commit/
+    │   └── SKILL.md
+    └── clusterctl-bootstrap/
         └── SKILL.md
 ```
 
