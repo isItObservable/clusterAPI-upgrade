@@ -1,0 +1,90 @@
+# =============================================================================
+# 03-cilium-cni.yaml — Cilium CNI for CAPMOX workload clusters
+# =============================================================================
+# This installs Cilium via a HelmChartProxy (CAPI addon pattern) so that
+# every workload cluster managed by this management cluster automatically
+# gets Cilium deployed.
+#
+# Alternatively, you can install Cilium per-cluster using the Helm CLI
+# or a ClusterResourceSet. The HelmChartProxy approach is shown here as
+# the recommended pattern for CAPMOX v0.8 + CAPI v1.12.
+#
+# If you prefer manual Helm install per cluster, see the section at the
+# bottom of this file.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Option A: HelmChartProxy (auto-deploys Cilium to matching clusters)
+# ---------------------------------------------------------------------------
+apiVersion: addons.cluster.x-k8s.io/v1alpha1
+kind: HelmChartProxy
+metadata:
+  name: cilium
+  namespace: default
+spec:
+  clusterSelector:
+    matchLabels: {}                     # Matches all clusters; narrow with labels if needed
+  repoURL: "https://helm.cilium.io/"
+  chartName: "cilium"
+  namespace: "kube-system"
+  valuesTemplate: |
+    kubeProxyReplacement: true
+    k8sServiceHost: "{{ .Cluster.spec.controlPlaneEndpoint.host }}"
+    k8sServicePort: "{{ .Cluster.spec.controlPlaneEndpoint.port }}"
+    ipam:
+      mode: "kubernetes"
+    hubble:
+      enabled: true
+      relay:
+        enabled: true
+      ui:
+        enabled: true
+
+---
+# ---------------------------------------------------------------------------
+# Option B: ClusterResourceSet (alternative — Cilium installed via ConfigMap)
+# ---------------------------------------------------------------------------
+# Uncomment below if you prefer ClusterResourceSet over HelmChartProxy.
+# You would need to create a ConfigMap containing the Cilium Helm-templated
+# manifests and reference it here.
+#
+# apiVersion: addons.cluster.x-k8s.io/v1alpha1
+# kind: ClusterResourceSet
+# metadata:
+#   name: cilium-crs
+#   namespace: default
+# spec:
+#   clusterSelector:
+#     matchLabels:
+#       cni: cilium
+#   resources:
+#     - kind: ConfigMap
+#       name: cilium-manifests
+#   strategy: ApplyOnce
+
+---
+# ---------------------------------------------------------------------------
+# Option C: Manual Helm install (run per workload cluster)
+# ---------------------------------------------------------------------------
+# If you want full control, install Cilium manually after each cluster
+# reaches the Provisioned phase. Use the script below:
+#
+#   export CLUSTER_NAME="workload-cluster"
+#   export VIP="<VIP_ADDRESS>"
+#
+#   # Get workload cluster kubeconfig
+#   clusterctl get kubeconfig ${CLUSTER_NAME} > /tmp/${CLUSTER_NAME}.kubeconfig
+#
+#   # Install Cilium
+#   helm repo add cilium https://helm.cilium.io/
+#   helm repo update
+#   helm install cilium cilium/cilium \
+#     --kubeconfig /tmp/${CLUSTER_NAME}.kubeconfig \
+#     --namespace kube-system \
+#     --set kubeProxyReplacement=true \
+#     --set k8sServiceHost="${VIP}" \
+#     --set k8sServicePort=6443 \
+#     --set ipam.mode=kubernetes \
+#     --set hubble.enabled=true \
+#     --set hubble.relay.enabled=true \
+#     --set hubble.ui.enabled=true

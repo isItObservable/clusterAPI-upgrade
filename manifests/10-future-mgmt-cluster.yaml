@@ -1,0 +1,428 @@
+# =============================================================================
+# 10-future-mgmt-cluster.yaml — Future Proxmox-hosted MANAGEMENT cluster
+# =============================================================================
+# Applied on the Kind BOOTSTRAP cluster. Provisions a Kubernetes 1.35.3
+# cluster on Proxmox that will become the permanent management cluster after
+# the pivot in Phase 4 (scripts/04-pivot-to-proxmox.sh).
+#
+# Fill in every <PLACEHOLDER> before applying.
+#
+# Structure:
+#   - InClusterIPPool         dedicated IP pool for mgmt node addresses
+#   - Cluster                 CAPI Cluster object
+#   - ProxmoxCluster          CAPMOX v1alpha2 infrastructure binding
+#   - KubeadmControlPlane     single CP node (bump replicas to 3 for HA)
+#   - ProxmoxMachineTemplate  CP VM spec
+#   - MachineDeployment       2 worker nodes
+#   - KubeadmConfigTemplate   worker bootstrap config
+#   - ProxmoxMachineTemplate  worker VM spec
+#
+# Notable additions vs. a plain clusterctl-generated manifest:
+#   - skipPhases: addon/kube-proxy  (Cilium replaces kube-proxy via CRS)
+#   - kubelet-preferred-address-types on apiserver  (kubectl logs/exec works
+#     when LAN DNS cannot resolve VM hostnames)
+#   - kube-vip static pod + prepare script for HA VIP via ARP
+#   - Optional: containerd registry mirrors section (commented out by default —
+#     uncomment and fill in <YOUR_HARBOR_HOST> if you run a local Harbor cache)
+#
+# IP planning — choose addresses that are free on your LAN:
+#   <MGMT_VIP>         reserved VIP for the control plane endpoint (kube-vip)
+#   <MGMT_NODE_RANGE>  contiguous range for mgmt node IPs  e.g. 192.168.1.100-192.168.1.106
+#   <GATEWAY>          your LAN gateway
+#   <DNS_SERVER>       your DNS server
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# IPAM — dedicated in-cluster pool for the mgmt cluster's nodes
+# ---------------------------------------------------------------------------
+apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+kind: InClusterIPPool
+metadata:
+  name: capmox-mgmt-prod-pool
+  namespace: default
+spec:
+  addresses:
+    - "<MGMT_NODE_RANGE>"           # e.g. "192.168.1.100-192.168.1.106"
+  prefix: 24                        # adjust to your subnet prefix
+  gateway: "<GATEWAY>"              # e.g. "192.168.1.1"
+
+---
+# ---------------------------------------------------------------------------
+# Cluster (v1beta2)
+# ---------------------------------------------------------------------------
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: capmox-mgmt-prod
+    capi.role: management
+  name: capmox-mgmt-prod
+  namespace: default
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks:
+        - 10.244.0.0/16
+    services:
+      cidrBlocks:
+        - 10.96.0.0/12
+    serviceDomain: cluster.local
+  controlPlaneRef:
+    apiGroup: controlplane.cluster.x-k8s.io
+    kind: KubeadmControlPlane
+    name: capmox-mgmt-prod-control-plane
+  infrastructureRef:
+    apiGroup: infrastructure.cluster.x-k8s.io
+    kind: ProxmoxCluster
+    name: capmox-mgmt-prod
+
+---
+# ---------------------------------------------------------------------------
+# ProxmoxCluster (v1alpha2 — CAPMOX v0.8)
+# ---------------------------------------------------------------------------
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxCluster
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: capmox-mgmt-prod
+  name: capmox-mgmt-prod
+  namespace: default
+spec:
+  allowedNodes:
+    - <PVE_NODE_1>                  # Proxmox node names that can host VMs
+    - <PVE_NODE_2>                  # add or remove nodes as needed
+  controlPlaneEndpoint:
+    host: "<MGMT_VIP>"              # e.g. "192.168.1.99" — must also be set in
+    port: 6443                      # scripts/03-provision-new-mgmt.sh MGMT_VIP
+  credentialsRef:
+    name: proxmox-credentials       # must match manifests/01-proxmox-credentials.yaml
+  dnsServers:
+    - "<DNS_SERVER>"                # e.g. "192.168.1.1"
+  ipv4Config:
+    addresses:
+      - "<MGMT_NODE_RANGE>"         # must match InClusterIPPool above
+    gateway: "<GATEWAY>"
+    prefix: 24
+
+---
+# ---------------------------------------------------------------------------
+# KubeadmControlPlane (v1beta2)
+# ---------------------------------------------------------------------------
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlane
+metadata:
+  name: capmox-mgmt-prod-control-plane
+  namespace: default
+spec:
+  replicas: 1                       # bump to 3 for HA after the pivot is stable
+  version: v1.35.3
+  machineTemplate:
+    spec:
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: ProxmoxMachineTemplate
+        name: capmox-mgmt-prod-control-plane
+  kubeadmConfigSpec:
+    initConfiguration:
+      nodeRegistration:
+        kubeletExtraArgs:
+          - name: provider-id
+            value: proxmox://'{{ ds.meta_data.instance_id }}'
+      # Cilium replaces kube-proxy — skip its installation entirely
+      skipPhases:
+        - addon/kube-proxy
+    joinConfiguration:
+      nodeRegistration:
+        kubeletExtraArgs:
+          - name: provider-id
+            value: proxmox://'{{ ds.meta_data.instance_id }}'
+    clusterConfiguration:
+      # Remove or replace imageRepository lines below if you do NOT use a
+      # local Harbor registry cache. Without them, images pull directly from
+      # the public registries (registry.k8s.io, quay.io, ghcr.io).
+      #
+      # imageRepository: <YOUR_HARBOR_HOST>/k8s
+      # etcd:
+      #   local:
+      #     imageRepository: <YOUR_HARBOR_HOST>/k8s
+      # dns:
+      #   imageRepository: <YOUR_HARBOR_HOST>/k8s/coredns
+      apiServer:
+        extraArgs:
+          # Prefer InternalIP over Hostname so that kubectl logs/exec/port-forward
+          # works correctly when LAN DNS cannot resolve VM hostnames.
+          - name: kubelet-preferred-address-types
+            value: InternalIP,ExternalIP,Hostname
+    files:
+      # -------------------------------------------------------------------
+      # kube-vip static pod — claims <MGMT_VIP> via ARP for the CP endpoint
+      # -------------------------------------------------------------------
+      - path: /etc/kubernetes/manifests/kube-vip.yaml
+        owner: root:root
+        content: |
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            creationTimestamp: null
+            name: kube-vip
+            namespace: kube-system
+          spec:
+            containers:
+              - args:
+                  - manager
+                env:
+                  - name: cp_enable
+                    value: "true"
+                  - name: vip_interface
+                    value: ""
+                  - name: address
+                    value: <MGMT_VIP>
+                  - name: port
+                    value: "6443"
+                  - name: vip_arp
+                    value: "true"
+                  - name: vip_leaderelection
+                    value: "true"
+                  - name: vip_leaseduration
+                    value: "15"
+                  - name: vip_renewdeadline
+                    value: "10"
+                  - name: vip_retryperiod
+                    value: "2"
+                image: ghcr.io/kube-vip/kube-vip:v0.7.1
+                imagePullPolicy: IfNotPresent
+                name: kube-vip
+                resources: {}
+                securityContext:
+                  capabilities:
+                    add:
+                      - NET_ADMIN
+                      - NET_RAW
+                volumeMounts:
+                  - mountPath: /etc/kubernetes/admin.conf
+                    name: kubeconfig
+            hostAliases:
+              # Lets kube-vip resolve "kubernetes" for leader election
+              # before the in-cluster DNS service exists.
+              - hostnames:
+                  - localhost
+                  - kubernetes
+                ip: 127.0.0.1
+            hostNetwork: true
+            volumes:
+              - hostPath:
+                  path: /etc/kubernetes/admin.conf
+                  type: FileOrCreate
+                name: kubeconfig
+          status: {}
+
+      # -------------------------------------------------------------------
+      # kube-vip prepare script — swaps admin.conf → super-admin.conf
+      # ONLY on the first control-plane (kubeadm init) and ONLY on
+      # kubeadm >= 1.29. Required workaround: https://github.com/kube-vip/kube-vip/issues/684
+      # -------------------------------------------------------------------
+      - path: /etc/kube-vip-prepare.sh
+        owner: root:root
+        permissions: "0700"
+        content: |
+          #!/bin/bash
+          set -e
+          KUBEADM_MINOR="$(kubeadm version -o short | cut -d '.' -f 2)"
+          if [[ "$KUBEADM_MINOR" -lt "29" ]]; then
+            exit 0
+          fi
+          IS_KUBEADM_INIT="false"
+          if [[ -f /run/kubeadm/kubeadm.yaml ]]; then
+            IS_KUBEADM_INIT="true"
+          fi
+          if [[ -f /etc/kubeadm.sh ]] && grep -q -e "kubeadm init" /etc/kubeadm.sh; then
+            IS_KUBEADM_INIT="true"
+          fi
+          if [[ "$IS_KUBEADM_INIT" == "true" ]]; then
+            sed -i 's#path: /etc/kubernetes/admin.conf#path: /etc/kubernetes/super-admin.conf#' \
+              /etc/kubernetes/manifests/kube-vip.yaml
+          fi
+
+      # -------------------------------------------------------------------
+      # Optional: containerd registry mirrors via Harbor proxy cache
+      # Uncomment this entire block if you run a local Harbor instance.
+      # Replace <YOUR_HARBOR_HOST> with your Harbor hostname/IP.
+      # -------------------------------------------------------------------
+      # - path: /etc/containerd/certs.d/docker.io/hosts.toml
+      #   owner: root:root
+      #   permissions: "0644"
+      #   content: |
+      #     server = "https://registry-1.docker.io"
+      #     [host."http://<YOUR_HARBOR_HOST>/v2/dockerhub"]
+      #       capabilities = ["pull", "resolve"]
+      #       override_path = true
+      # - path: /etc/containerd/certs.d/registry.k8s.io/hosts.toml
+      #   owner: root:root
+      #   permissions: "0644"
+      #   content: |
+      #     server = "https://registry.k8s.io"
+      #     [host."http://<YOUR_HARBOR_HOST>/v2/k8s"]
+      #       capabilities = ["pull", "resolve"]
+      #       override_path = true
+      # - path: /etc/containerd/certs.d/ghcr.io/hosts.toml
+      #   owner: root:root
+      #   permissions: "0644"
+      #   content: |
+      #     server = "https://ghcr.io"
+      #     [host."http://<YOUR_HARBOR_HOST>/v2/ghcr"]
+      #       capabilities = ["pull", "resolve"]
+      #       override_path = true
+
+    preKubeadmCommands:
+      - /etc/kube-vip-prepare.sh
+      # Optional: enable containerd certs.d lookup (needed if Harbor mirrors are configured above)
+      # - |
+      #   if grep -qE '^[[:space:]]*config_path' /etc/containerd/config.toml; then
+      #     sed -i -E 's|^([[:space:]]*)config_path.*|\1config_path = "/etc/containerd/certs.d"|' /etc/containerd/config.toml
+      #   else
+      #     sed -i '/\[plugins\."io\.containerd\.grpc\.v1\.cri"\.registry\]/a\    config_path = "/etc/containerd/certs.d"' /etc/containerd/config.toml
+      #   fi
+      # - systemctl restart containerd
+      - |
+        cat <<EOF > /etc/modules-load.d/k8s.conf
+        overlay
+        br_netfilter
+        EOF
+      - modprobe overlay
+      - modprobe br_netfilter
+      - |
+        cat <<EOF > /etc/sysctl.d/k8s.conf
+        net.bridge.bridge-nf-call-iptables  = 1
+        net.bridge.bridge-nf-call-ip6tables = 1
+        net.ipv4.ip_forward                 = 1
+        EOF
+      - sysctl --system
+
+---
+# ---------------------------------------------------------------------------
+# ProxmoxMachineTemplate — Control Plane (v1alpha2)
+# ---------------------------------------------------------------------------
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: capmox-mgmt-prod-control-plane
+  namespace: default
+spec:
+  template:
+    spec:
+      sourceNode: "<PVE_NODE_1>"    # Proxmox node where the VM template lives
+      templateID: <TEMPLATE_ID>     # VM template ID built with image-builder
+      format: qcow2
+      full: true
+      numSockets: 1
+      numCores: 2
+      memoryMiB: 4096
+      disks:
+        bootVolume:
+          disk: scsi0
+          sizeGb: 20
+      network:
+        networkDevices:
+          - name: net0
+            bridge: vmbr0            # adjust to your Proxmox bridge name
+            model: virtio
+            defaultIPv4: true
+
+---
+# ---------------------------------------------------------------------------
+# MachineDeployment (v1beta2) — worker nodes
+# ---------------------------------------------------------------------------
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata:
+  labels:
+    cluster.x-k8s.io/cluster-name: capmox-mgmt-prod
+  name: capmox-mgmt-prod-workers
+  namespace: default
+spec:
+  clusterName: capmox-mgmt-prod
+  replicas: 2
+  selector:
+    matchLabels: null
+  template:
+    metadata:
+      labels:
+        cluster.x-k8s.io/cluster-name: capmox-mgmt-prod
+        node-role.kubernetes.io/node: ""
+    spec:
+      bootstrap:
+        configRef:
+          apiGroup: bootstrap.cluster.x-k8s.io
+          kind: KubeadmConfigTemplate
+          name: capmox-mgmt-prod-workers
+      clusterName: capmox-mgmt-prod
+      infrastructureRef:
+        apiGroup: infrastructure.cluster.x-k8s.io
+        kind: ProxmoxMachineTemplate
+        name: capmox-mgmt-prod-workers
+      version: v1.35.3
+
+---
+# ---------------------------------------------------------------------------
+# KubeadmConfigTemplate — Workers (v1beta2)
+# ---------------------------------------------------------------------------
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata:
+  name: capmox-mgmt-prod-workers
+  namespace: default
+spec:
+  template:
+    spec:
+      joinConfiguration:
+        nodeRegistration:
+          kubeletExtraArgs:
+            - name: provider-id
+              value: proxmox://'{{ ds.meta_data.instance_id }}'
+      # Optional: uncomment the Harbor mirror files block here too if needed.
+      # Copy the files section from KubeadmControlPlane above.
+      preKubeadmCommands:
+        - |
+          cat <<EOF > /etc/modules-load.d/k8s.conf
+          overlay
+          br_netfilter
+          EOF
+        - modprobe overlay
+        - modprobe br_netfilter
+        - |
+          cat <<EOF > /etc/sysctl.d/k8s.conf
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+          EOF
+        - sysctl --system
+
+---
+# ---------------------------------------------------------------------------
+# ProxmoxMachineTemplate — Workers (v1alpha2)
+# ---------------------------------------------------------------------------
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: capmox-mgmt-prod-workers
+  namespace: default
+spec:
+  template:
+    spec:
+      sourceNode: "<PVE_NODE_1>"    # Proxmox node where the VM template lives
+      templateID: <TEMPLATE_ID>     # VM template ID built with image-builder
+      format: qcow2
+      full: true
+      numSockets: 1
+      numCores: 2
+      memoryMiB: 4096
+      disks:
+        bootVolume:
+          disk: scsi0
+          sizeGb: 20
+      network:
+        networkDevices:
+          - name: net0
+            bridge: vmbr0
+            model: virtio
+            defaultIPv4: true

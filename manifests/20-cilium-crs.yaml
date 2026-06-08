@@ -1,0 +1,35 @@
+# =============================================================================
+# 20-cilium-crs.yaml — ClusterResourceSet: auto-install Cilium on new clusters
+# =============================================================================
+# Watches for Cluster objects with label `capi.role=management` and applies
+# the referenced ConfigMap (containing a rendered Cilium manifest) to each
+# matching workload cluster as soon as its ControlPlaneInitialized
+# condition flips True.
+#
+# Prerequisite: the CAPI management cluster must have been started with
+# EXP_CLUSTER_RESOURCE_SET=true (handled in scripts/02-setup-new-mgmt.sh).
+#
+# The "cilium-installer" ConfigMap is created by the provisioning script
+# (scripts/03-provision-new-mgmt.sh) at apply time, because the Cilium
+# render has to bake in the cluster's VIP as k8sServiceHost and we don't
+# want to ship a stale rendered manifest in git.
+#
+# strategy: ApplyOnce
+#   - CRS applies the ConfigMap exactly once per Cluster (tracked via
+#     ClusterResourceSetBinding). If Cilium gets deleted from a cluster
+#     later, CRS won't re-apply it. Switch to "Reconcile" if you want
+#     drift correction.
+# =============================================================================
+apiVersion: addons.cluster.x-k8s.io/v1beta2
+kind: ClusterResourceSet
+metadata:
+  name: capmox-mgmt-addons
+  namespace: default
+spec:
+  clusterSelector:
+    matchLabels:
+      capi.role: management
+  resources:
+    - name: cilium-installer
+      kind: ConfigMap
+  strategy: ApplyOnce
