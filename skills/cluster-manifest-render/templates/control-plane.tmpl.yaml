@@ -1,0 +1,74 @@
+# Template: KubeadmControlPlane + ProxmoxMachineTemplate (control plane)
+#
+# Storage / etcd-performance contract:
+#   - The full-clone target storage is set via `spec.template.spec.storage` at
+#     the v1alpha2 level. NOTE: CAPMOX v1alpha2 `ProxmoxMachineTemplate` only
+#     allows `bootVolume` under `spec.template.spec.disks` — there is no
+#     second/etcd disk and no `storage` field nested inside `bootVolume`. Any
+#     "etcd on a separate disk" scheme has to live in the source VM template,
+#     not here.
+#   - Recommended: put the control plane on a per-node local SSD pool
+#     (e.g. `local-lvm`). etcd's data dir (`/var/lib/etcd`) lives on the boot
+#     volume, so the CP inherits fast local storage automatically. This keeps
+#     etcd's fsync latency low and avoids apiserver readiness-probe timeouts
+#     that can cascade into kube-vip flapping.
+#   - Avoid shared-NFS pools for the control plane: etcd fsync over NFS is
+#     slow and stalls under load. Use shared storage for workers (see
+#     workers.tmpl.yaml) where live-migration matters more than fsync latency.
+#
+# OS pin: point `source_node`/`template_id` at a Kubernetes golden template
+# (see the proxmox-k8s-template skill). The `os_image` value is surfaced as a
+# label for visibility; keep it in lockstep with the template you built.
+#
+# Render variables: {{ .cluster_name }}, {{ .k8s_version }}, {{ .cp_replicas }},
+#                    {{ .cp_memory_mib }}, {{ .cp_cpus }}, {{ .cp_disk_storage }},
+#                    {{ .cp_disk_size_gb }}, {{ .source_node }}, {{ .template_id }},
+#                    {{ .os_image }}
+
+apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+kind: KubeadmControlPlane
+metadata:
+  name: {{ .cluster_name }}-control-plane
+  namespace: default
+  labels:
+    capi.example/os-image: {{ .os_image }}
+spec:
+  replicas: {{ .cp_replicas }}
+  version: {{ .k8s_version }}
+  machineTemplate:
+    infrastructureRef:
+      apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+      kind: ProxmoxMachineTemplate
+      name: {{ .cluster_name }}-control-plane
+  kubeadmConfigSpec:
+    clusterConfiguration:
+      etcd:
+        local:
+          dataDir: /var/lib/etcd
+          # etcd lives on the boot volume; storage placement is set on the
+          # ProxmoxMachineTemplate below (spec.template.spec.storage).
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: {{ .cluster_name }}-control-plane
+  namespace: default
+  labels:
+    capi.example/os-image: {{ .os_image }}
+spec:
+  template:
+    spec:
+      sourceNode: {{ .source_node }}
+      templateID: {{ .template_id }}
+      # Full-clone target storage. Prefer a per-node local SSD pool
+      # (e.g. local-lvm) so etcd gets fast local fsync. See the header
+      # comment for the rationale.
+      storage: {{ .cp_disk_storage }}
+      full: true
+      format: qcow2
+      memoryMiB: {{ .cp_memory_mib }}
+      numCores: {{ .cp_cpus }}
+      disks:
+        bootVolume:
+          disk: scsi0
+          sizeGb: {{ .cp_disk_size_gb }}

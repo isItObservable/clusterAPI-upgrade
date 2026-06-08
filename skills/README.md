@@ -8,6 +8,10 @@ Reusable, self-contained operational skills for Proxmox-based Cluster API enviro
 |---|---|
 | [`proxmox-k8s-template`](./proxmox-k8s-template/SKILL.md) | Build a Proxmox VM template (Ubuntu 24.04 + pinned Kubernetes) ready for CAPMOX to clone. Three build paths: bash-on-node, Ansible, API-only. Pragmatic replacement for `kubernetes-sigs/image-builder` when it won't cooperate. |
 | [`proxmox-harbor-cache`](./proxmox-harbor-cache/SKILL.md) | Stand up Harbor as a standalone Proxmox VM (outside any Kubernetes cluster) — pull-through cache for `docker.io` + private registry. Decouples the registry from cluster lifecycles, so upgrades and migrations don't break workload image pulls. |
+| [`proxmox-ip-scan`](./proxmox-ip-scan/SKILL.md) | Scan a homelab `/24` for free IPv4 addresses and carve them into the VIP / node-pool / MetalLB / DHCP ranges — writing the lowercase keys `cluster-manifest-render` consumes. Subtracts live hosts, DHCP leases, and Proxmox VM IPs. |
+| [`cluster-manifest-render`](./cluster-manifest-render/SKILL.md) | Render a workload cluster's Cluster API + CAPMOX manifests (`cluster` / `control-plane` / `workers` / `metallb`) from a small `values.env`, with IP-pool invariants (disjoint, gap rule, MetalLB ≥ 32) enforced before anything is written. |
+| [`cluster-manifest-commit`](./cluster-manifest-commit/SKILL.md) | Commit one cluster's rendered manifests onto a conventional `capi/<cluster>/<change>` branch and open a PR, with a scope guard (only that cluster's directory may be dirty) and an auto-merge policy that keeps control-plane changes under human review. |
+| [`clusterctl-bootstrap`](./clusterctl-bootstrap/SKILL.md) | Bootstrap (or additively extend) a Cluster API management cluster from pinned provider versions, snapshotting the installed providers under `management-cluster/providers/`. Wraps `clusterctl init`'s idempotent, additive model. |
 
 ## Importing into Claude
 
@@ -61,6 +65,4 @@ Every skill under this directory follows the same shape:
 New skills are welcome. Suggested candidates:
 
 - `capmox-pivot` — automates the Kind-bootstrap → Proxmox-mgmt pivot from Phase 3/4 of the migration.
-- `cluster-manifest-render` — templates `Cluster` / `ProxmoxCluster` / `KubeadmControlPlane` YAML from a minimal values file, with non-overlap checks on VIP / IPAM ranges and a built-in `hosts.d` drop-in for a Harbor cache.
-- `proxmox-ip-scan` — discovers free VIP and IPAM range candidates from a Proxmox subnet so new cluster manifests can be populated safely.
 - `proxmox-vm-backup-policy` — wires Proxmox `vzdump` jobs to a NAS target for the Harbor VM and any other pets you keep.

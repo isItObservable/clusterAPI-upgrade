@@ -1,0 +1,79 @@
+# Template: MachineDeployment + ProxmoxMachineTemplate (workers)
+#
+# Storage contract:
+#   - The full-clone target storage is set via `spec.template.spec.storage`
+#     (same v1alpha2 schema note as control-plane.tmpl.yaml — bootVolume only).
+#   - Recommended: put workers on a shared storage pool (e.g. an NFS-backed
+#     pool) so VMs can live-migrate between Proxmox nodes for evacuation and
+#     maintenance. Workers don't host etcd, so the fsync-latency argument that
+#     keeps the control plane on local SSD doesn't apply here.
+#   - Tradeoff: shared storage serializes parallel clone operations (Proxmox
+#     `cfs-lock` on the shared store), so provisioning many workers at once is
+#     slower than on per-node local storage. If you value fast parallel
+#     rebuilds over live-migration (e.g. throwaway dev clusters), use a
+#     per-node local pool (e.g. local-lvm) instead.
+#
+# OS pin: point `source_node`/`template_id` at the same golden template family
+# as the control plane (see the proxmox-k8s-template skill). Keep `os_image`
+# in lockstep with the template you built.
+#
+# Render variables: {{ .cluster_name }}, {{ .k8s_version }}, {{ .worker_replicas }},
+#                    {{ .worker_memory_mib }}, {{ .worker_cpus }}, {{ .worker_disk_storage }},
+#                    {{ .worker_disk_size_gb }}, {{ .source_node }}, {{ .template_id }},
+#                    {{ .os_image }}
+
+apiVersion: cluster.x-k8s.io/v1beta1
+kind: MachineDeployment
+metadata:
+  name: {{ .cluster_name }}-workers
+  namespace: default
+  labels:
+    capi.example/os-image: {{ .os_image }}
+spec:
+  clusterName: {{ .cluster_name }}
+  replicas: {{ .worker_replicas }}
+  selector:
+    matchLabels:
+      cluster.x-k8s.io/deployment-name: {{ .cluster_name }}-workers
+  template:
+    metadata:
+      labels:
+        cluster.x-k8s.io/deployment-name: {{ .cluster_name }}-workers
+        capi.example/os-image: {{ .os_image }}
+    spec:
+      clusterName: {{ .cluster_name }}
+      version: {{ .k8s_version }}
+      bootstrap:
+        configRef:
+          apiVersion: bootstrap.cluster.x-k8s.io/v1beta1
+          kind: KubeadmConfigTemplate
+          name: {{ .cluster_name }}-workers
+      infrastructureRef:
+        apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+        kind: ProxmoxMachineTemplate
+        name: {{ .cluster_name }}-workers
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+kind: ProxmoxMachineTemplate
+metadata:
+  name: {{ .cluster_name }}-workers
+  namespace: default
+  labels:
+    capi.example/os-image: {{ .os_image }}
+spec:
+  template:
+    spec:
+      sourceNode: {{ .source_node }}
+      templateID: {{ .template_id }}
+      # Full-clone target storage. Prefer shared storage (e.g. NFS) for
+      # live-migration; use a per-node local pool for faster parallel
+      # rebuilds. See the header comment for the tradeoff.
+      storage: {{ .worker_disk_storage }}
+      full: true
+      format: qcow2
+      memoryMiB: {{ .worker_memory_mib }}
+      numCores: {{ .worker_cpus }}
+      disks:
+        bootVolume:
+          disk: scsi0
+          sizeGb: {{ .worker_disk_size_gb }}
