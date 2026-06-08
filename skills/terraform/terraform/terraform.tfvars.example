@@ -1,0 +1,25 @@
+# Copy to terraform.tfvars (gitignored) and fill in real values, OR export the
+# connection values as environment variables and keep only the VM settings here:
+#
+#   export TF_VAR_pm_api_url="https://your-proxmox-host:8006/api2/json"
+#   export TF_VAR_pm_api_token_id="user@realm!tokenname"
+#   export TF_VAR_pm_api_token_secret="********"   # from your secret store
+#
+# Never commit terraform.tfvars or the token secret.
+
+# --- Connection (placeholders — replace, or set via TF_VAR_* env) ---
+pm_api_url      = "https://your-proxmox-host:8006/api2/json"
+pm_api_token_id = "user@realm!tokenname"
+# pm_api_token_secret intentionally omitted here — set TF_VAR_pm_api_token_secret.
+pm_tls_insecure = true
+
+# --- VM settings ---
+target_node    = "node-a"
+template_name  = "ubuntu-2404-k8s-template"
+name_prefix    = "tf-node"
+vm_count       = 1
+cores          = 2
+memory         = 4096
+disk_size      = "40G"
+storage        = "local-lvm"
+network_bridge = "vmbr0"

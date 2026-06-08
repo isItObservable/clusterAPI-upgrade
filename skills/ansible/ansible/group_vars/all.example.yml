@@ -1,0 +1,12 @@
+---
+# Copy to group_vars/all.yml to override role defaults across all hosts.
+# (group_vars/all.yml is gitignored to avoid committing site-specific values.)
+
+# Toggle swap handling (kubelet wants swap off).
+k8s_disable_swap: true
+
+# Point containerd at a pull-through cache to survive registry outages and
+# speed up image pulls. Leave registry_mirror_host empty to skip entirely.
+# registry_mirror_host: "registry.example.lan:5000"
+# registry_mirror_upstream: "https://registry-1.docker.io"
+# registry_mirror_insecure: false

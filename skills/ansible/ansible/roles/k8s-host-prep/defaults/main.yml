@@ -1,0 +1,26 @@
+---
+# Defaults for k8s-host-prep. Override per-host/group in inventory or via -e.
+
+# Kernel modules required by the kubelet / CNI bridge networking.
+k8s_kernel_modules:
+  - overlay
+  - br_netfilter
+
+# sysctls required for pod networking and bridged traffic to hit iptables.
+k8s_sysctls:
+  net.bridge.bridge-nf-call-iptables: "1"
+  net.bridge.bridge-nf-call-ip6tables: "1"
+  net.ipv4.ip_forward: "1"
+
+# Disable swap (kubelet refuses to start with swap on, by default).
+k8s_disable_swap: true
+
+# Optional containerd pull-through registry mirror (e.g. a Harbor cache VM).
+# Leave empty to skip the containerd hosts.d configuration entirely.
+# Example (set in inventory/group_vars, NOT here):
+#   registry_mirror_host: "registry.example.lan:5000"
+#   registry_mirror_upstream: "https://registry-1.docker.io"
+registry_mirror_host: ""
+registry_mirror_upstream: "https://registry-1.docker.io"
+registry_mirror_insecure: false
+containerd_certs_dir: /etc/containerd/certs.d

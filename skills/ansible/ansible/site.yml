@@ -1,0 +1,10 @@
+---
+# site.yml — entry playbook for host preparation.
+# Runs the k8s-host-prep role against the [k8s_hosts] inventory group.
+# Override variables via -e, group_vars/all.yml, or environment (see run.sh).
+- name: Prepare hosts for Kubernetes / CAPMOX nodes
+  hosts: k8s_hosts
+  become: true
+  gather_facts: true
+  roles:
+    - role: k8s-host-prep

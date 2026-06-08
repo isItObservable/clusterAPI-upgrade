@@ -1,0 +1,1 @@
+{"data":[{"vmid":120,"name":"demo-cp","node":"pve1","status":"running","type":"qemu"},{"vmid":134,"name":"demo-worker","node":"pve2","status":"running","type":"qemu"},{"vmid":9000,"name":"ubuntu-2404-k8s-template","node":"pve1","status":"stopped","type":"qemu","template":1}]}
