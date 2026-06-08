@@ -1,0 +1,21 @@
+# Template: MetalLB L2 advertisement + IPAddressPool
+# Render variables: {{ .cluster_name }}, {{ .metallb_pool_start }}, {{ .metallb_pool_end }}
+
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: {{ .cluster_name }}-default
+  namespace: metallb-system
+spec:
+  addresses:
+    - {{ .metallb_pool_start }}-{{ .metallb_pool_end }}
+  autoAssign: true
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: {{ .cluster_name }}-default
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - {{ .cluster_name }}-default

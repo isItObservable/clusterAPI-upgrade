@@ -1,0 +1,46 @@
+# Template: Cluster + ProxmoxCluster
+# Render variables: {{ .cluster_name }}, {{ .vip }}, {{ .pod_cidr }}, {{ .service_cidr }},
+#                   {{ .node_pool_start }}, {{ .node_pool_end }}
+#
+# IP-pool contract: ProxmoxCluster.spec.ipv4Config carries the static node
+# address pool CAPMOX hands out to machines. The example assumes a single flat
+# subnet, so gateway/prefix are literals here — adjust them to match your LAN
+# (or promote them to render variables if you run multiple subnets).
+
+apiVersion: cluster.x-k8s.io/v1beta1
+kind: Cluster
+metadata:
+  name: {{ .cluster_name }}
+  namespace: default
+spec:
+  clusterNetwork:
+    pods:
+      cidrBlocks:
+        - {{ .pod_cidr }}
+    services:
+      cidrBlocks:
+        - {{ .service_cidr }}
+  controlPlaneRef:
+    apiVersion: controlplane.cluster.x-k8s.io/v1beta1
+    kind: KubeadmControlPlane
+    name: {{ .cluster_name }}-control-plane
+  infrastructureRef:
+    apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+    kind: ProxmoxCluster
+    name: {{ .cluster_name }}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: ProxmoxCluster
+metadata:
+  name: {{ .cluster_name }}
+  namespace: default
+spec:
+  controlPlaneEndpoint:
+    host: {{ .vip }}
+    port: 6443
+  ipv4Config:
+    addresses:
+      - {{ .node_pool_start }}-{{ .node_pool_end }}
+    # Adjust to your LAN gateway/prefix.
+    gateway: 192.168.1.1
+    prefix: 24

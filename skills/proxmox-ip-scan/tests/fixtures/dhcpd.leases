@@ -1,0 +1,11 @@
+# stub dhcpd.leases for fixture
+lease 192.168.1.120 {
+  starts 3 2026/04/21 10:00:00;
+  ends 4 2026/04/22 10:00:00;
+  binding state active;
+}
+lease 192.168.1.145 {
+  starts 3 2026/04/21 12:00:00;
+  ends 4 2026/04/22 12:00:00;
+  binding state active;
+}
