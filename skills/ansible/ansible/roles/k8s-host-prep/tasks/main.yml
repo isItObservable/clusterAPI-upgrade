@@ -1,0 +1,85 @@
+---
+# k8s-host-prep — idempotent host preparation for Kubernetes / CAPMOX nodes.
+# Every task is idempotent; re-running converges rather than duplicating state.
+
+- name: Disable swap at runtime
+  ansible.builtin.command: swapoff -a
+  when: k8s_disable_swap | bool
+  changed_when: false
+
+- name: Remove swap entries from /etc/fstab (persist across reboots)
+  ansible.posix.mount:
+    path: "{{ item.split()[1] }}"
+    fstype: swap
+    state: absent
+  loop: "{{ ansible_facts.mounts | selectattr('fstype', 'equalto', 'swap') | map(attribute='mount') | list | default([]) }}"
+  when:
+    - k8s_disable_swap | bool
+    - ansible_facts.mounts is defined
+  ignore_errors: true  # mounts fact shape varies; fstab swap removal is best-effort
+
+- name: Comment any remaining swap lines in /etc/fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#].*\sswap\s.*)$'
+    replace: '# \1'
+  when: k8s_disable_swap | bool
+
+- name: Persist required kernel modules
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/k8s.conf
+    content: "{{ k8s_kernel_modules | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Load kernel modules now
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ k8s_kernel_modules }}"
+
+- name: Apply Kubernetes sysctls (persisted)
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-kubernetes.conf
+    sysctl_set: true
+    reload: true
+    state: present
+  loop: "{{ k8s_sysctls | dict2items }}"
+
+# --- Optional: containerd pull-through registry mirror (Harbor cache, etc.) ---
+
+- name: Ensure containerd certs.d directory for the mirrored registry
+  ansible.builtin.file:
+    path: "{{ containerd_certs_dir }}/docker.io"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: registry_mirror_host | length > 0
+
+- name: Configure containerd registry mirror (hosts.toml)
+  ansible.builtin.copy:
+    dest: "{{ containerd_certs_dir }}/docker.io/hosts.toml"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      server = "{{ registry_mirror_upstream }}"
+
+      [host."http{{ 's' if not registry_mirror_insecure else '' }}://{{ registry_mirror_host }}"]
+        capabilities = ["pull", "resolve"]
+      {% if registry_mirror_insecure %}
+        skip_verify = true
+      {% endif %}
+  when: registry_mirror_host | length > 0
+  notify: Restart containerd
+
+- name: Confirm prep summary
+  ansible.builtin.debug:
+    msg: >-
+      host-prep complete: swap_disabled={{ k8s_disable_swap }},
+      modules={{ k8s_kernel_modules | join(',') }},
+      registry_mirror={{ registry_mirror_host if registry_mirror_host | length > 0 else 'none' }}

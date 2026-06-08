@@ -1,0 +1,7 @@
+# Site-specific files — never commit real hosts or secrets.
+ansible/inventory.ini
+ansible/group_vars/all.yml
+ansible/group_vars/*.yml
+!ansible/group_vars/*.example.yml
+*.retry
+.vault_pass
